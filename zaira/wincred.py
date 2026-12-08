@@ -9,10 +9,13 @@ on WSL distros).
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 WINCRED_BINARY = "wincred.exe"
 WINCRED_TIMEOUT = 5.0
+WINCRED_INTEROP_RETRIES = 2
+WINCRED_INTEROP_RETRY_DELAY = 0.5
 INSTALL_URL = "https://github.com/vivainio/wincred/releases/latest/download/wincred.exe"
 INSTALL_HINT = (
     "wincred.exe is required to use Windows Credential Manager from WSL.\n"
@@ -124,22 +127,35 @@ def find_binary() -> str | None:
 
 
 def _run(args: list[str], stdin: str | None = None) -> subprocess.CompletedProcess[str]:
-    try:
-        r = subprocess.run(
-            [find_binary() or WINCRED_BINARY, *args],
-            input=stdin,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=WINCRED_TIMEOUT,
-        )
-    except FileNotFoundError as e:
-        raise WincredNotInstalled() from e
-    except subprocess.TimeoutExpired as e:
-        raise WincredTimeout(WINCRED_TIMEOUT) from e
-    if r.returncode != 0 and _is_wsl_interop_failure(r.stderr):
-        raise WslInteropUnavailable(r.stderr)
-    return r
+    """Run wincred.exe, retrying on transient WSL interop failures.
+
+    The WSL interop socket occasionally drops a single call (seen as
+    `UtilConnectUnix: socket failed`) and then works again immediately after
+    — a brief retry clears it without the user needing to `wsl --shutdown`.
+    """
+    last_interop_error: WslInteropUnavailable | None = None
+    for attempt in range(WINCRED_INTEROP_RETRIES + 1):
+        try:
+            r = subprocess.run(
+                [find_binary() or WINCRED_BINARY, *args],
+                input=stdin,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=WINCRED_TIMEOUT,
+            )
+        except FileNotFoundError as e:
+            raise WincredNotInstalled() from e
+        except subprocess.TimeoutExpired as e:
+            raise WincredTimeout(WINCRED_TIMEOUT) from e
+        if r.returncode != 0 and _is_wsl_interop_failure(r.stderr):
+            last_interop_error = WslInteropUnavailable(r.stderr)
+            if attempt < WINCRED_INTEROP_RETRIES:
+                time.sleep(WINCRED_INTEROP_RETRY_DELAY)
+                continue
+            raise last_interop_error
+        return r
+    raise last_interop_error  # pragma: no cover - loop always returns or raises above
 
 
 def _is_wsl_interop_failure(stderr: str) -> bool:
