@@ -5,6 +5,7 @@ import json
 import socket
 import sys
 import tomllib
+from contextlib import suppress
 from datetime import datetime, timezone
 from functools import lru_cache
 from importlib import metadata
@@ -16,7 +17,7 @@ from jira import JIRA
 from keyring.errors import PasswordDeleteError
 from platformdirs import user_cache_dir, user_config_dir
 
-from zaira import wincred
+from zaira import credential_cache, wincred
 from zaira.atlassian_auth import AuthMode, jira_base_url
 from zaira.errors import CredentialsNotConfigured
 from zaira.types import Credentials, TokenRecord
@@ -157,7 +158,7 @@ def load_credentials() -> Credentials:
     if not creds.get("api_token"):
         email = creds.get("email")
         if email:
-            secret = _get_token(email)
+            secret = _get_token(email, use_cache=True)
             if secret:
                 record = parse_token_secret(secret)
                 creds["api_token"] = record["token"]
@@ -202,19 +203,35 @@ def _wincred_target(email: str) -> str:
     return f"zaira-jira-token:{email}"
 
 
-def _get_token(email: str) -> str | None:
+def _get_token(email: str, *, use_cache: bool = False) -> str | None:
     if wincred.is_wsl():
+        target = _wincred_target(email)
+        if use_cache and (cached := credential_cache.get(target)):
+            return cached
         try:
-            return wincred.get_password(_wincred_target(email), email)
+            secret = wincred.get_password(target, email)
         except wincred.WslInteropUnavailable as e:
             print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
+        if use_cache and secret:
+            with suppress(OSError):
+                credential_cache.store(target, secret, credential_cache.DEFAULT_TTL)
+        return secret
     return keyring.get_password(KEYRING_SERVICE, email)
+
+
+def _clear_cached_token(email: str) -> None:
+    try:
+        credential_cache.clear(_wincred_target(email))
+    except OSError:
+        # Windows credential management must also work without a Linux keyring.
+        pass
 
 
 def _store_secret(email: str, secret: str) -> None:
     if wincred.is_wsl():
         wincred.set_password(_wincred_target(email), email, secret)
+        _clear_cached_token(email)
         return
     keyring.set_password(KEYRING_SERVICE, email, secret)
 
@@ -311,6 +328,7 @@ def delete_token_from_keyring(email: str) -> None:
     """Remove the Jira API token from the secret store (if present)."""
     if wincred.is_wsl():
         wincred.delete_password(_wincred_target(email), email)
+        _clear_cached_token(email)
         return
     try:
         keyring.delete_password(KEYRING_SERVICE, email)

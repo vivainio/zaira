@@ -524,3 +524,50 @@ class TestJiraClientInjection:
         jira_client.set_jira(None)
 
         assert jira_client._jira_client is None
+
+
+def test_wsl_cached_token_bypasses_wincred() -> None:
+    with (
+        patch.object(
+            jira_client,
+            "_read_credentials_file",
+            return_value={"email": "u@example.com"},
+        ),
+        patch.object(jira_client.wincred, "is_wsl", return_value=True),
+        patch.object(jira_client.credential_cache, "get", return_value="cached-token"),
+        patch.object(jira_client.wincred, "get_password") as get_password,
+    ):
+        assert jira_client.load_credentials()["api_token"] == "cached-token"
+    get_password.assert_not_called()
+
+
+def test_wsl_cache_miss_stores_wincred_token() -> None:
+    with (
+        patch.object(
+            jira_client,
+            "_read_credentials_file",
+            return_value={"email": "u@example.com"},
+        ),
+        patch.object(jira_client.wincred, "is_wsl", return_value=True),
+        patch.object(jira_client.credential_cache, "get", return_value=None),
+        patch.object(jira_client.wincred, "get_password", return_value="windows-token"),
+        patch.object(jira_client.credential_cache, "store") as store,
+    ):
+        assert jira_client.load_credentials()["api_token"] == "windows-token"
+    store.assert_called_once_with(
+        jira_client._wincred_target("u@example.com"),
+        "windows-token",
+        jira_client.credential_cache.DEFAULT_TTL,
+    )
+
+
+def test_wsl_token_change_clears_cached_token() -> None:
+    with (
+        patch.object(jira_client.wincred, "is_wsl", return_value=True),
+        patch.object(jira_client.wincred, "set_password") as set_password,
+        patch.object(jira_client.credential_cache, "clear") as clear,
+    ):
+        jira_client._store_secret("u@example.com", "new-token")
+    target = jira_client._wincred_target("u@example.com")
+    set_password.assert_called_once_with(target, "u@example.com", "new-token")
+    clear.assert_called_once_with(target)

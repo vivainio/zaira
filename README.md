@@ -54,7 +54,7 @@ This discovers each project's components, labels, and boards, then generates `zp
 
 ## WSL
 
-On WSL, zaira stores the API token in Windows Credential Manager instead of the Linux keyring (which isn't a real secret store on most WSL setups). It does this by shelling out to the [`wincred`](https://github.com/vivainio/wincred) helper binary, which it shares with Windows-side zaira.
+On WSL, zaira keeps the API token in Windows Credential Manager. It does this by shelling out to the [`wincred`](https://github.com/vivainio/wincred) helper binary, which it shares with Windows-side zaira.
 
 Install it:
 
@@ -63,6 +63,16 @@ zaira init --install-wincred
 ```
 
 This downloads `wincred.exe` into a Windows-side `.local\bin` directory found on PATH (uv on Windows provides `%USERPROFILE%\.local\bin`), then runs the normal credential setup.
+
+After a successful read from Windows Credential Manager, Zaira automatically
+caches the Jira token in the per-user Linux kernel keyring for one hour.
+Subsequent Jira commands use the cached token, so they can run even if
+`wincred.exe` hangs during that hour. The cache writes no credential file and
+requires `libkeyutils.so.1` and kernel keyring support in WSL.
+
+Changing or deleting the Jira token through Zaira clears the cached copy.
+Changes made directly in Windows Credential Manager take effect in WSL once
+the cached copy expires.
 
 ## Commands
 
